@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="170" viewBox="0 0 320 170" fill="none">
+  <title>Faveo Docker backup</title>
+  <defs>
+    <linearGradient id="db" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1D63ED"/><stop offset="0.5" stop-color="#2496ED"/><stop offset="1" stop-color="#1D63ED"/>
+    </linearGradient>
+  </defs>
+
+  <!-- whale -->
+  <path d="M14 98 H168 C172 88 182 84 192 88 C190 80 194 72 200 68 C210 76 210 88 204 96 C214 96 222 100 226 106 C214 112 202 112 194 112 C182 146 142 160 96 158 C48 156 20 132 14 98 Z" fill="#2496ED"/>
+  <circle cx="58" cy="122" r="4.5" fill="#FFFFFF"/>
+  <path d="M30 136 C50 150 84 154 112 150" stroke="#1D63ED" stroke-width="3" stroke-linecap="round" opacity="0.6"/>
+
+  <!-- containers -->
+  <g fill="#2496ED" stroke="#FFFFFF" stroke-width="2.5">
+    <rect x="40" y="76" width="22" height="20" rx="2"/>
+    <rect x="64" y="76" width="22" height="20" rx="2"/>
+    <rect x="88" y="76" width="22" height="20" rx="2"/>
+    <rect x="112" y="76" width="22" height="20" rx="2"/>
+    <rect x="136" y="76" width="22" height="20" rx="2"/>
+    <rect x="64" y="54" width="22" height="20" rx="2"/>
+    <rect x="88" y="54" width="22" height="20" rx="2"/>
+    <rect x="112" y="54" width="22" height="20" rx="2"/>
+    <rect x="112" y="32" width="22" height="20" rx="2"/>
+  </g>
+
+  <!-- backup arrow -->
+  <path d="M206 50 C222 28 246 24 262 34" stroke="#1D63ED" stroke-width="4" stroke-linecap="round"/>
+  <path d="M254 24 L264 35 L250 40" stroke="#1D63ED" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- database -->
+  <path d="M244 58 V128 C244 138 304 138 304 128 V58" fill="url(#db)"/>
+  <ellipse cx="274" cy="58" rx="30" ry="10" fill="#4FA8F5"/>
+  <path d="M244 81 C244 91 304 91 304 81" stroke="#FFFFFF" stroke-width="2.5" opacity="0.85"/>
+  <path d="M244 104 C244 114 304 114 304 104" stroke="#FFFFFF" stroke-width="2.5" opacity="0.85"/>
+
+  <!-- backup badge -->
+  <circle cx="298" cy="134" r="17" fill="#0B214A" stroke="#FFFFFF" stroke-width="2.5"/>
+  <path d="M290 134 A8 8 0 1 0 293 127.8" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+  <path d="M289 123 L293.5 128 L287.5 130" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M298 129.5 V134.5 L301.5 137" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

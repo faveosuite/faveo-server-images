@@ -95,6 +95,8 @@ docs:
         url: /docs/installation/providers/enterprise/websockets 
       - title: Install MongoDB
         url: /docs/installation/providers/enterprise/mongodb
+      - title: Elea Voice Bot (Twilio)
+        url: /docs/installation/providers/enterprise/elea-voice-bot
       - title: Setup Email Server
         url: /docs/helpers/email-server   
       - title: Configure LDAPS

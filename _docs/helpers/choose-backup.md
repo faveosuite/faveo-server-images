@@ -4,7 +4,7 @@ type: docs
 permalink: /docs/helpers/choose-backup/
 redirect_from:
   - /theme-setup/
-last_modified_at: 2026-04-12
+last_modified_at: 2026-11-30
 last_modified_by: Mohammad_Asif
 toc: true
 title: Faveo Backup Options Guide
@@ -16,7 +16,7 @@ title: Faveo Backup Options Guide
 
 ## Introduction
 
-Welcome to the Faveo Backup Options Guide! Regular backups are essential to safeguard your Faveo application data and ensure quick recovery in case of unexpected events. In this document, we will explore two backup options available for Faveo: the Faveo Backup Script and the UrBackup Tool.
+Welcome to the Faveo Backup Options Guide! Regular backups are essential to safeguard your Faveo application data and ensure quick recovery in case of unexpected events. In this document, we will explore three backup options available for Faveo: the Faveo Backup Script, the UrBackup Tool and, for Faveo running on Docker, the Faveo Docker Backup Script.
 
 
 ## Backup Options:
@@ -35,10 +35,17 @@ The UrBackup Tool is a third-party backup solution that provides a comprehensive
 [UrBackup Tool Guide](/docs/installation/providers/enterprise/backup-tool)
 
 
+### 3. Faveo Docker Backup Script
+
+Use this if Faveo Helpdesk runs on **Docker**. The Faveo Docker Backup Script is maintained by our DevOps Team. It backs up the Faveo database (from the MySQL container) and the Faveo application and storage folders on a schedule, keeps them on the server and can also upload them to an FTP, SFTP / SCP or Windows (SMB) server:
+
+[Faveo Docker Backup Script Guide](/docs/installation/providers/enterprise/docker-backup-script/)
+
+
 ## Choosing the Right Backup Solution
 
-The choice between the Faveo Backup Script and the UrBackup Tool depends on your specific needs, preferences, and existing infrastructure. Review the provided guides for each option to make an informed decision.
+If Faveo runs on **Docker**, use the Faveo Docker Backup Script. For a standard (non-Docker) Linux installation, the choice between the Faveo Backup Script and the UrBackup Tool depends on your specific needs, preferences, and existing infrastructure. Review the provided guides for each option to make an informed decision.
 
 ## Conclusion
 
-We hope this guide helps you establish a robust backup strategy using either the Faveo Backup Script or the UrBackup Tool. If you have any questions or encounter issues during the implementation, feel free to reach out to our support team for assistance.
+We hope this guide helps you establish a robust backup strategy using the Faveo Backup Script, the UrBackup Tool or the Faveo Docker Backup Script. If you have any questions or encounter issues during the implementation, feel free to reach out to our support team for assistance.

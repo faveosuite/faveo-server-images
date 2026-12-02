@@ -13,6 +13,10 @@
 
 # Color variables (ANSI codes with escaped octal for portability)
 
+# Files and folders created by the installer must be readable by the web server,
+# whatever umask the caller (sudo, SSH, hardened server) passes in.
+umask 022
+
 red='\033[1;31m'
 green='\033[1;32m'
 yellow='\033[1;33m'
@@ -98,6 +102,7 @@ parse_args() {
             --release)      ReleaseSelection="$2";          shift 2 ;;
             --nats)         Nats_option_value="$2";         shift 2 ;;
             --node)         Node_option_value="$2";         shift 2 ;;
+            --mongodb)      Mongo_option_value="$2";        shift 2 ;;
             --certfile)     certfile="$2";                  shift 2 ;;
             --keyfile)      keyfile="$2";                   shift 2 ;;
             --cacertfile)   cacertfile="$2";                shift 2 ;;
@@ -112,6 +117,21 @@ parse_args() {
             --sqlsslca)     MySQL_SSLCA="$2";               shift 2 ;;
             --sslverify)    MySQL_SSLVERIFY="$2";           shift 2 ;;
             --faveoenv)     ENV_SETUP="$2";                 shift 2 ;;
+            --onfailure)    OnFailure="$2";                 shift 2 ;;
+            --backup|--backup-dir|--backup-dir=*)
+                # The backup lives in faveo.sh - hand over to it (only the backup options are passed on)
+                _faveo_sh="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/faveo.sh"
+                [[ -f "$_faveo_sh" ]] || { echo -e "$red faveo.sh not found next to $0 - run: sudo bash faveo.sh --backup [--backup-dir <path>]$reset"; exit 1; }
+                _bk_args=(--backup)
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        --backup)       shift ;;
+                        --backup-dir)   _bk_args+=("$1" "$2"); shift 2 ;;
+                        --backup-dir=*) _bk_args+=("$1"); shift ;;
+                        *) echo -e "$red Only --backup-dir <path> can be given with --backup (got: $1).$reset"; exit 1 ;;
+                    esac
+                done
+                exec bash "$_faveo_sh" "${_bk_args[@]}" ;;
             --help)
                 echo -e "${cyan}Usage: $0 [OPTIONS]${reset}"
                 echo ""
@@ -130,6 +150,7 @@ parse_args() {
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--meili"       "yes|no"             "Meilisearch         (default: yes)"
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--nats"        "yes|no"             "NATS/Network Disc.  (default: no)"
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--node"        "yes|no"             "Node.js             (default: no)"
+                printf "  ${green}%-15s${reset} %-35s %s\n" "--mongodb"     "yes|no"             "MongoDB 9.0 (Elea AI Assistant) (default: no)"
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--certfile"    "<path>"             "Certificate file    (paid-ssl only)"
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--keyfile"     "<path>"             "Private key file    (paid-ssl only)"
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--cacertfile"  "<path>"             "CA bundle file      (paid-ssl only)"
@@ -144,6 +165,11 @@ parse_args() {
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--sqlsslca"    "<path>"             "MySQL SSL CA file"
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--sqlsslverify" "yes|no"            "MySQL SSL Verify"
                 printf "  ${green}%-15s${reset} %-35s %s\n" "--faveoenv"    "production|development|testing" "Faveo environment"
+                printf "  ${green}%-15s${reset} %-35s %s\n" "--onfailure"   "rollback|keep"      "If the installation fails: roll back everything this run created, or keep the files to investigate (default: rollback). A failed Faveo configuration or license verification is never rolled back"
+                echo ""
+                echo "Backup (files and database of an existing installation):"
+                printf "  ${green}%-15s${reset} %-35s %s\n" "--backup"      ""                   "sudo bash faveo.sh --backup  - creates fs-<date-time>.tar.gz and db-<date-time>.sql.gz (database details from credentials.txt)"
+                printf "  ${green}%-15s${reset} %-35s %s\n" "--backup-dir"  "<path>"             "Backup folder       (default: /var/www/faveo-bkps)"
                 exit 0
                 ;;
             *)
@@ -169,6 +195,7 @@ parse_args() {
     [[ -n "$Meili_option_value" && ! "$Meili_option_value" =~ ^(yes|no)$                ]] && { echo -e "$red --meili: must be yes or no.$reset";                 errors=$((errors+1)); }
     [[ -n "$Nats_option_value"  && ! "$Nats_option_value"  =~ ^(yes|no)$                ]] && { echo -e "$red --nats: must be yes or no.$reset";                  errors=$((errors+1)); }
     [[ -n "$Node_option_value"  && ! "$Node_option_value"  =~ ^(yes|no)$                ]] && { echo -e "$red --node: must be yes or no.$reset";                  errors=$((errors+1)); }
+    [[ -n "$Mongo_option_value" && ! "$Mongo_option_value" =~ ^(yes|no)$                ]] && { echo -e "$red --mongodb: must be yes or no.$reset";               errors=$((errors+1)); }
     if [[ "$Ssl_option_value" == "paid-ssl" ]]; then
         if [[ -n "$certfile" ]]; then
             _resolved=$(_resolve_cert_arg "$certfile" "/etc/httpd/ssl/faveolocal.crt" "cert")
@@ -212,6 +239,7 @@ parse_args() {
     fi
     [[ -n "$MySQL_SSLVERIFY" && ! "$MySQL_SSLVERIFY" =~ ^(yes|no)$ ]] && { echo -e "$red --sqlsslverify: must be yes or no.$reset"; errors=$((errors+1)); }
     [[ -n "$ENV_SETUP"       && ! "$ENV_SETUP"       =~ ^(production|development|testing)$ ]] && { echo -e "$red --faveoenv: must be production, development, or testing.$reset"; errors=$((errors+1)); }
+    [[ -n "$OnFailure"       && ! "$OnFailure"       =~ ^(rollback|keep)$ ]] && { echo -e "$red --onfailure: must be rollback or keep.$reset"; errors=$((errors+1)); }
     [[ $errors -gt 0 ]] && exit 1
 }
 
@@ -249,6 +277,16 @@ ensure_default_ssl_cert() {
 
 rollback ()
 {
+    # --onfailure keep: leave everything in place so the problem can be investigated.
+    if [[ "${OnFailure:-rollback}" == "keep" ]]; then
+        echo -e "$red The installation failed. Nothing was rolled back (--onfailure keep). $reset"
+        echo -e "$yellow Kept for investigation: /var/www/faveo, the web server and SSL configuration, the database 'faveo' $reset"
+        echo -e "$yellow and every package and service installed so far. $reset"
+        echo -e "$yellow Logs: /var/www/faveo/storage/logs, /var/log/apache2 or /var/log/httpd, /var/log/nginx, journalctl -xe $reset"
+        echo -e "$yellow Clean the server (or use a fresh server) before you run the installation again. $reset"
+        exit 1
+    fi
+
     local sql_option="$1"
     local php_option="$2"
     local meili_option="$3"
@@ -293,6 +331,16 @@ rollback ()
         dnf remove -y nodejs 2>/dev/null
         rm -f /etc/yum.repos.d/nodesource*.repo
         echo -e "$red Removed Node.js and Puppeteer $reset"
+    }
+
+    # MongoDB (Elea AI Assistant)
+    [[ "$Mongo_option_value" == "yes" ]] && {
+        systemctl stop mongod 2>/dev/null
+        systemctl disable mongod 2>/dev/null
+        dnf remove -y 'mongodb-org*' php-pecl-mongodb2 2>/dev/null
+        rm -f /etc/yum.repos.d/mongodb-org-9.0.repo /etc/mongod.conf
+        rm -rf /var/lib/mongo /var/log/mongodb
+        echo -e "$red Removed MongoDB $reset"
     }
 
     # SQL Server cleanup
@@ -389,7 +437,7 @@ rollback ()
     systemctl disable redis 2>/dev/null
     systemctl stop supervisord 2>/dev/null
     systemctl disable supervisord 2>/dev/null
-    rm -f /etc/supervisord.d/faveo-worker.ini
+    rm -f /etc/supervisord.d/faveo-worker.ini /etc/supervisord.d/faveo-reverb.ini
     dnf remove -y redis supervisor 2>/dev/null
     dnf autoremove -y 2>/dev/null
     echo -e "$red Removed Redis and Supervisor $reset"
@@ -447,15 +495,36 @@ Web Server: $Webserver_option_value
 Node Option: $Node_option_value
 NATS Option: $Nats_option_value
 SSL Option: $Ssl_option_value
-Database Root Password: $MySQL_PASS
+WebSockets (Reverb): wss://$DomainName/app -> 127.0.0.1:8080
+MongoDB Option: ${Mongo_option_value:-no}
+Database Host: ${MySQL_HOST:-localhost}
+Database Port: ${MySQL_PORT:-3306}
 Database Name: faveo
 Database Username: faveo
 Database Password: $MySQL_PASS
+Database SSL: ${MySQL_SEC:-no}
+Database SSL CA: $MySQL_SSLCA
+Database SSL Cert: $MySQL_SSLCERT
+Database SSL Key: $MySQL_SSLKEY
 Meilisearch Master Key: $Meili_PASS
 Faveo Login Username: demo_admin
 Faveo Login Password: demopass
 Faveo Environment: $ENV_SETUP
+Faveo Installation: $FAVEO_SETUP_STATUS
+License Verification: $LICENSE_STATUS
 EOF
+    if [[ "$Mongo_option_value" == "yes" ]]; then
+        cat >> "$OUTPUT_FILE" <<EOF
+MongoDB Database: $Mongo_DB
+MongoDB Username: $Mongo_USER
+MongoDB Password: $Mongo_PASS
+MongoDB URI: $Mongo_URI
+MongoDB Admin Username: admin
+MongoDB Admin Password: $Mongo_ADMIN_PASS
+MongoDB Setup: in Faveo open Admin > System and maintenance > Services > MongoDB, enter the Database and URI above, Test connection, then Save
+EOF
+    fi
+    chmod 600 "$OUTPUT_FILE"
 
     # Display in a table
     echo -e "${cyan}${bold}Faveo Helpdesk Installation Summary${reset}"
@@ -473,43 +542,146 @@ EOF
     printf "${yellow}%-25s${green}%-40s${reset}\n" "Node Option:" "$Node_option_value"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "NATS Option:" "$Nats_option_value"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "SSL Option:" "$Ssl_option_value"
-    printf "${yellow}%-25s${green}%-40s${reset}\n" "Database Root Password::" "$MySQL_PASS"
-    printf "${yellow}%-25s${green}%-40s${reset}\n" "Database Name:" "faveo"
+    printf "${yellow}%-25s${green}%-40s${reset}\n" "WebSockets (Reverb):" "wss://$DomainName/app"
+    printf "${yellow}%-25s${green}%-40s${reset}\n" "MongoDB Option:" "${Mongo_option_value:-no}"
+    if [[ "$Mongo_option_value" == "yes" ]]; then
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "MongoDB Database:" "$Mongo_DB"
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "MongoDB Username:" "$Mongo_USER"
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "MongoDB Password:" "$Mongo_PASS"
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "MongoDB URI:" "$Mongo_URI"
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "MongoDB Admin User:" "admin"
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "MongoDB Admin Pass:" "$Mongo_ADMIN_PASS"
+        echo -e "${yellow} Connect Faveo to MongoDB: Admin > System and maintenance > Services > MongoDB (Database + URI above)${reset}"
+    fi
+    printf "${yellow}%-25s${green}%-40s${reset}\n" "Database Host:" "${MySQL_HOST:-localhost}:${MySQL_PORT:-3306}"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "Database Username:" "faveo"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "Database Password:" "$MySQL_PASS"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "Meilisearch Master Key:" "$Meili_PASS"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "Faveo Environment:" "$ENV_SETUP"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "Faveo Login Username:" "demo_admin"
     printf "${yellow}%-25s${green}%-40s${reset}\n" "Faveo Login Password:" "demopass"
+    if [[ "$FAVEO_SETUP_STATUS" == "success" ]]; then
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "Faveo Installation:" "SUCCESS"
+    else
+        printf "${yellow}%-25s${red}%-40s${reset}\n" "Faveo Installation:" "FAILED (no rollback)"
+    fi
+    if [[ "$LICENSE_STATUS" == "verified" ]]; then
+        printf "${yellow}%-25s${green}%-40s${reset}\n" "License Verification:" "VERIFIED SUCCESSFULLY"
+    else
+        printf "${yellow}%-25s${red}%-40s${reset}\n" "License Verification:" "${LICENSE_STATUS^^}"
+    fi
     echo -e "${cyan}-------------------------------------------${reset}"
     echo -e "${cyan}${bold}Details also saved in $OUTPUT_FILE${reset}"
 
+    if [[ "$FAVEO_SETUP_STATUS" != "success" ]]; then
+        echo -e "$red The Faveo configuration (php artisan install:faveo) failed. Nothing was rolled back - check the output above. $reset"
+        exit 1
+    fi
+    if [[ "$LICENSE_STATUS" != "verified" ]]; then
+        echo -e "$red Faveo is installed, but the license could not be verified. Check the licenseVerification response above. Nothing was rolled back. $reset"
+        exit 1
+    fi
     exit 0
 }
 
+# License verification: POST the 16-character license code in four parts to
+# https://<domain>/licenseVerification on this server. A failure never rolls back.
+license_verification() {
+    local lic="$LicenseCode" data body code attempt msg
+    LICENSE_STATUS="not checked"
+    if [[ ${#lic} -ne 16 ]]; then
+        LICENSE_STATUS="not checked (the license code must have 16 characters)"
+        echo -e "$red License verification skipped: the license code must have 16 characters. $reset"
+        return 0
+    fi
+    data="{\"first\":\"${lic:0:4}\", \"second\":\"${lic:4:4}\", \"third\":\"${lic:8:4}\", \"forth\":\"${lic:12:4}\"}"
+    for attempt in 1 2; do
+        echo -e "$yellow Verifying the license (attempt $attempt of 2): POST https://$DomainName/licenseVerification $reset"
+        body=$(curl -k -sS --max-time 120 --resolve "$DomainName:443:127.0.0.1" -X POST "https://$DomainName/licenseVerification" \
+            -H "Content-Type: application/json" -d "$data" -w $'\nHTTP_STATUS:%{http_code}' 2>&1)
+        code=$(grep -o 'HTTP_STATUS:[0-9]*' <<<"$body" | tail -1 | cut -d: -f2)
+        echo -e "$cyan ------------------------- licenseVerification response ------------------------- $reset"
+        sed '/^HTTP_STATUS:/d' <<<"$body"
+        echo ""
+        echo "HTTP status: ${code:-none}"
+        echo -e "$cyan -------------------------------------------------------------------------------- $reset"
+        if grep -qE '"success"[[:space:]]*:[[:space:]]*true' <<<"$body"; then
+            LICENSE_STATUS="verified"
+            break
+        fi
+        msg=$(grep -o '"message"[[:space:]]*:[[:space:]]*"[^"]*"' <<<"$body" | head -1 | sed 's/^"message"[[:space:]]*:[[:space:]]*"//; s/"$//')
+        LICENSE_STATUS="failed (HTTP ${code:-none}${msg:+: $msg})"
+        if [[ $attempt -eq 1 ]]; then
+            echo -e "$yellow License verification did not succeed; trying again in 10 seconds... $reset"
+            sleep 10
+        fi
+    done
+    if [[ "$LICENSE_STATUS" == "verified" ]]; then
+        echo -e "$green License verified successfully. $reset"
+    else
+        echo -e "$red License verification failed: $LICENSE_STATUS. The installation is kept (no rollback). $reset"
+    fi
+}
+
 # FaveoCLI Installation
+# WebSockets (Laravel Reverb): write the REVERB_* settings into Faveo's .env.
+# Runs after "php artisan install:faveo" has created .env. Any existing REVERB_*
+# lines are replaced, so re-running gives fresh credentials instead of duplicates.
+# Reverb listens on 127.0.0.1 only; browsers reach it through the web server at wss://<domain>/app.
+configure_reverb() {
+    local web_user="$1" env_file=/var/www/faveo/.env
+    if [[ ! -f "$env_file" ]]; then
+        echo -e "$red $env_file not found - Reverb (WebSockets) settings were not added. $reset"
+        return 1
+    fi
+    sed -i '/^REVERB_/d' "$env_file"
+    {
+        echo ""
+        echo "REVERB_APP_ID=$(shuf -i 100000-999999 -n 1)"
+        echo "REVERB_APP_KEY=$(openssl rand -hex 16)"
+        echo "REVERB_APP_SECRET=$(openssl rand -hex 16)"
+        echo "REVERB_HOST=127.0.0.1"
+        echo "REVERB_PORT=8080"
+        echo "REVERB_SCHEME=http"
+        echo "REVERB_SERVER_HOST=127.0.0.1"
+        echo "REVERB_SERVER_PORT=8080"
+    } >> "$env_file"
+    (cd /var/www/faveo && sudo -u "$web_user" php artisan config:clear)
+    echo -e "$green Reverb (WebSockets) settings added to $env_file $reset"
+}
+
 faveocli() {
     local WEBUSER
     WEBUSER=$(webuser)
 
     echo -e "$yellow Configuring Faveo for you.. $reset"
     cd /var/www/faveo
-    php artisan install:faveo --appurl=https://$DomainName --sqlengine=mysql --sqlhost=$MySQL_HOST --dbname=faveo --dbuser=faveo --dbpass=$MySQL_PASS --sqlport=$MySQL_PORT --securecon=$MySQL_SEC --sslkey=$MySQL_SSLKEY --sslcert=$MySQL_SSLCERT --sslca=$MySQL_SSLCA --sslverify=$MySQL_SSLVERIFY --migrate=1 --dummy=0 --env=$ENV_SETUP || {
-        echo -e "$red Failed to Configure Faveo Login. Rolling back... $reset"
-        rollback "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$certfile" "$keyfile" "$cacertfile"
-        return 1
-    }
+    # A failure here (or in the license verification) never rolls back: the installation is kept.
+    FAVEO_SETUP_STATUS="success"
+    if ! php artisan install:faveo --appurl=https://$DomainName --sqlengine=mysql --sqlhost=$MySQL_HOST --dbname=faveo --dbuser=faveo --dbpass=$MySQL_PASS --sqlport=$MySQL_PORT --securecon=$MySQL_SEC --sslkey=$MySQL_SSLKEY --sslcert=$MySQL_SSLCERT --sslca=$MySQL_SSLCA --sslverify=$MySQL_SSLVERIFY --migrate=1 --dummy=0 --env=$ENV_SETUP; then
+        FAVEO_SETUP_STATUS="failed"
+        echo -e "$red php artisan install:faveo failed - see the output above. The installation is kept (no rollback). $reset"
+    fi
 
     chown -R "$WEBUSER":"$WEBUSER" /var/www/faveo
+
+    # WebSockets: Reverb credentials must be in .env before Supervisor starts faveo-reverb / faveo-Horizon
+    configure_reverb "$WEBUSER"
 
     # Starting supervisor
     systemctl start supervisord
 
     # Uncomment Faveo schedule cron
-    sudo -u www-data crontab -l 2>/dev/null | \
+    sudo -u "$WEBUSER" crontab -l 2>/dev/null | \
     sed 's|^# \(\* \* \* \* \* /usr/bin/php /var/www/faveo/artisan schedule:run.*\)|\1|' | \
-    sudo -u www-data crontab -
+    sudo -u "$WEBUSER" crontab -
 
+
+    if [[ "$FAVEO_SETUP_STATUS" == "success" ]]; then
+        license_verification
+    else
+        LICENSE_STATUS="not checked (Faveo installation failed)"
+    fi
 
     credentials "$DomainName" "$Email" "$LicenseCode" "$OrderNumber" "$ReleaseSelection" "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$MySQL_PASS" "$Meili_PASS"
 }
@@ -565,24 +737,6 @@ user=$WEBUSER
 redirect_stderr=true
 stdout_logfile=/var/www/faveo/storage/logs/horizon-worker.log
 
-[program:faveo-websockets-subscribe]
-process_name=%(program_name)s
-command=php /var/www/faveo/artisan socket:serve
-autostart=true
-autorestart=true
-user=root
-redirect_stderr=true
-stdout_logfile=/var/www/faveo/storage/logs/socket-worker.log
-
-[program:faveo-websockets-node]
-process_name=%(program_name)s
-command=node /var/www/faveo/resources/assets/js/socket
-autostart=true
-autorestart=true
-user=root
-redirect_stderr=true
-stdout_logfile=/var/www/faveo/storage/logs/node-server.log
-
 [program:faveo-Nats]
 process_name=%(program_name)s
 command=php /var/www/faveo/artisan nats:listen
@@ -603,26 +757,25 @@ user=$WEBUSER
 redirect_stderr=true
 stdout_logfile=/var/www/faveo/storage/logs/horizon-worker.log
 
-[program:faveo-websockets-subscribe]
-process_name=%(program_name)s
-command=php /var/www/faveo/artisan socket:serve
-autostart=true
-autorestart=true
-user=root
-redirect_stderr=true
-stdout_logfile=/var/www/faveo/storage/logs/socket-worker.log
-
-[program:faveo-websockets-node]
-process_name=%(program_name)s
-command=node /var/www/faveo/resources/assets/js/socket
-autostart=true
-autorestart=true
-user=root
-redirect_stderr=true
-stdout_logfile=/var/www/faveo/storage/logs/node-server.log
-
 EOF
     fi
+
+    # WebSockets: Laravel Reverb (replaces the old Socket.IO + Node.js workers)
+    cat <<EOF >/etc/supervisord.d/faveo-reverb.ini
+[program:faveo-reverb]
+process_name=%(program_name)s
+command=php /var/www/faveo/artisan reverb:start --host=127.0.0.1 --port=8080
+directory=/var/www/faveo
+autostart=true
+autorestart=true
+startretries=10
+startsecs=3
+stopwaitsecs=10
+user=$WEBUSER
+redirect_stderr=true
+stdout_logfile=/var/www/faveo/storage/logs/reverb.log
+stdout_logfile_maxbytes=10MB
+EOF
 
     systemctl restart supervisord || {
         echo -e "$red Supervisor restart failed. Rolling back... $reset"
@@ -710,6 +863,107 @@ EOF
     redis "$DomainName" "$Email" "$LicenseCode" "$OrderNumber" "$ReleaseSelection" "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$MySQL_PASS" "$Meili_PASS"
 }
 
+# ---------------------------------------------------------------------------
+# MongoDB 9.0 for the Elea AI Assistant (optional: --mongodb yes, default no)
+# Follows https://docs.faveohelpdesk.com/docs/installation/providers/enterprise/mongodb/
+# Faveo itself is connected to MongoDB from Admin > System and maintenance >
+# Services > MongoDB; the database, user, password and URI needed there are
+# printed in the final summary and saved in credentials.txt.
+# ---------------------------------------------------------------------------
+Mongo_DB="faveo-elea"
+Mongo_USER="faveo-elea"
+
+mongodb_fail() {
+    echo -e "$red $1 Rolling back... $reset"
+    rollback "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$certfile" "$keyfile" "$cacertfile"
+    exit 1
+}
+
+# Wait until mongod accepts connections (ping works with or without authentication).
+mongodb_wait() {
+    local i
+    for i in $(seq 1 30); do
+        mongosh --quiet "mongodb://127.0.0.1:27017/admin" --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    return 1
+}
+
+# Steps 3-7 and 9 of the guide: start MongoDB, create the admin and faveo-elea users,
+# enable authentication, test the login and check the PHP extension.
+mongodb_configure() {
+    systemctl enable --now mongod || mongodb_fail "Failed to start MongoDB (mongod)."
+    mongodb_wait || mongodb_fail "MongoDB did not start accepting connections."
+
+    # Hex passwords: no characters that would need URL-encoding in the connection string.
+    Mongo_ADMIN_PASS=$(openssl rand -hex 16)
+    Mongo_PASS=$(openssl rand -hex 16)
+    Mongo_URI="mongodb://$Mongo_USER:$Mongo_PASS@127.0.0.1:27017/$Mongo_DB?authSource=$Mongo_DB"
+
+    # Users are created from a root-only temporary file so the passwords never appear in the process list.
+    local js rc
+    js=$(mktemp) && chmod 600 "$js"
+    cat > "$js" <<EOF
+db.getSiblingDB('admin').createUser({ user: 'admin', pwd: '$Mongo_ADMIN_PASS', roles: [ { role: 'root', db: 'admin' } ] });
+db.getSiblingDB('$Mongo_DB').createUser({ user: '$Mongo_USER', pwd: '$Mongo_PASS', roles: [ { role: 'dbOwner', db: '$Mongo_DB' } ] });
+EOF
+    mongosh --quiet "mongodb://127.0.0.1:27017/admin" --file "$js"; rc=$?
+    rm -f "$js"
+    [[ $rc -eq 0 ]] || mongodb_fail "Failed to create the MongoDB users."
+
+    # Enable authentication (two spaces before authorization, a single security: block).
+    if ! grep -qE '^security:' /etc/mongod.conf; then
+        if grep -qE '^#security:' /etc/mongod.conf; then
+            sed -i 's/^#security:.*/security:\n  authorization: enabled/' /etc/mongod.conf
+        else
+            printf '\nsecurity:\n  authorization: enabled\n' >> /etc/mongod.conf
+        fi
+    fi
+    systemctl restart mongod || mongodb_fail "MongoDB failed to restart after enabling authentication (check /etc/mongod.conf)."
+    mongodb_wait || mongodb_fail "MongoDB did not come back after enabling authentication."
+
+    # Test the login as faveo-elea, and make sure an anonymous client is now refused.
+    mongosh --quiet "$Mongo_URI" --eval 'quit(db.runCommand({ connectionStatus: 1 }).authInfo.authenticatedUsers.length ? 0 : 1)' >/dev/null 2>&1 \
+        || mongodb_fail "Login as the $Mongo_USER MongoDB user failed."
+    if mongosh --quiet "mongodb://127.0.0.1:27017/admin" --eval 'db.adminCommand({ listDatabases: 1 })' >/dev/null 2>&1; then
+        mongodb_fail "MongoDB still accepts connections without a password (authentication is not enabled)."
+    fi
+
+    # Faveo's MongoDB library needs the PHP extension 2.5 or newer.
+    php -r 'exit(version_compare((string) phpversion("mongodb"), "2.5", ">=") ? 0 : 1);' \
+        || mongodb_fail "The PHP MongoDB extension is missing or older than 2.5 ($(php -r 'echo phpversion("mongodb") ?: "not loaded";'))."
+
+    echo -e "$green MongoDB $(mongod --version | awk '/db version/ {print $3}') installed; database $Mongo_DB, user $Mongo_USER, authentication enabled. $reset"
+}
+
+# Checked before anything is installed (MongoDB 9.0 supports EL 8, 9 and 10).
+mongodb_supported() {
+    local el
+    el=$(. /etc/os-release; echo "${VERSION_ID%%.*}")
+    [[ "$el" =~ ^(8|9|10)$ ]] && return 0
+    echo -e "$red MongoDB 9.0 supports RHEL / Alma / Rocky 8, 9 and 10 only. Re-run with --mongodb no. $reset"
+    return 1
+}
+
+mongodb_install() {
+    echo -e "$yellow Installing MongoDB 9.0 for the Elea AI Assistant... $reset"
+    local el
+    el=$(. /etc/os-release; echo "${VERSION_ID%%.*}")
+
+    cat <<EOF > /etc/yum.repos.d/mongodb-org-9.0.repo
+[mongodb-org-9.0]
+name=MongoDB Repository
+baseurl=https://repo.mongodb.org/yum/redhat/$el/mongodb-org/9.0/\$basearch/
+gpgcheck=1
+enabled=1
+gpgkey=https://pgp.mongodb.com/server-9.asc
+EOF
+    # php-pecl-mongodb2 (2.x) from Remi - php-pecl-mongodb is the old 1.x extension and does not work with Faveo.
+    dnf install -y mongodb-org php-pecl-mongodb2 || mongodb_fail "Failed to install mongodb-org / php-pecl-mongodb2."
+
+    mongodb_configure
+}
+
 # Extensions: Ioncube and Wkhtmltopdf
 extensions () {
     echo -e "$yellow Installing Ioncube and Wkhtmltopdf $reset"
@@ -760,6 +1014,9 @@ extensions () {
     dnf install -y ./wkhtmltox.rpm || { echo -e "$red Failed to install wkhtmltopdf. Rolling back... $reset"; rollback "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$certfile" "$keyfile" "$cacertfile"; return 1; }
     rm -f ./wkhtmltox.rpm
 
+    # MongoDB (Elea AI Assistant) - the PHP extension is loaded by the PHP-FPM restart below
+    [[ "$Mongo_option_value" == "yes" ]] && mongodb_install
+
     systemctl restart php-fpm || { echo -e "$red Failed to restart PHP-FPM. Rolling back... $reset"; rollback "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$certfile" "$keyfile" "$cacertfile"; return 1; }
 
     if [[ "$Webserver_option_value" == "apache" ]]; then
@@ -786,7 +1043,7 @@ faveo_configure () {
     echo -e "$yellow Configuring Faveo... $reset"
 
     FAVEO_ZIP="$PWD/faveo.zip"
-    DOWNLOAD_URL="https://store.faveohelpdesk.com/download/faveo?order_number=$OrderNumber&serial_key=$LicenseCode&release=$ReleaseSelection"
+    DOWNLOAD_URL="https://billing.faveohelpdesk.com/download/faveo?order_number=$OrderNumber&serial_key=$LicenseCode&release=$ReleaseSelection"
 
     echo -e "$yellow Downloading Faveo package... $reset"
 
@@ -887,7 +1144,7 @@ attempt_mariadb() {
     return 0
 }
 
-# Attempts to set up and install MySQL (8.0 or 8.4 only) via dnf module streams.
+# Attempts to set up and install MySQL 8.4 via dnf module streams (8.0 is end of life).
 # Returns 0 on success (sets SQL_Version_Installed and Sql_option_value=mysql),
 # 1 on failure. Does NOT rollback - caller decides what to do next.
 attempt_mysql() {
@@ -914,7 +1171,7 @@ attempt_mysql() {
         return 0
     fi
 
-    MySQL_Allowed_Versions=("8.0" "8.4")
+    MySQL_Allowed_Versions=("8.4")   # MySQL 8.0 is end of life: 8.4 LTS only
     MySQL_Version=""
 
     for v in "${MySQL_Allowed_Versions[@]}"; do
@@ -929,7 +1186,7 @@ attempt_mysql() {
     done
 
     if [[ -z "$MySQL_Version" ]]; then
-        echo -e "$yellow Neither supported MySQL version (8.0, 8.4) is available for $OS_ID $OS_VER. $reset"
+        echo -e "$yellow MySQL 8.4 is not available for $OS_ID $OS_VER (update the system: the mysql:8.4 module needs EL 8.10 / 9.6 or later). $reset"
         dnf module reset mysql -y 2>/dev/null
         return 1
     fi
@@ -945,8 +1202,8 @@ attempt_mysql() {
 
     # Final safety check: confirm what actually got installed is one of the
     # two allowed series.
-    if [[ ! "$SQL_Version_Installed" =~ ^8\.0\. ]] && [[ ! "$SQL_Version_Installed" =~ ^8\.4\. ]]; then
-        echo -e "$yellow Installed MySQL version ($SQL_Version_Installed) is outside the supported 8.0/8.4 range. $reset"
+    if [[ ! "$SQL_Version_Installed" =~ ^8\.4\. ]]; then
+        echo -e "$yellow Installed MySQL version ($SQL_Version_Installed) is not MySQL 8.4. $reset"
         return 1
     fi
 
@@ -975,7 +1232,7 @@ sql_installation() {
         echo -e "$green Using existing remote SQL server at $MySQL_HOST:${MySQL_PORT:-3306} - skipping local SQL server installation. $reset"
         SQL_Version_Installed="remote ($Sql_option_value @ $MySQL_HOST)"
     else
-        # Try the user's chosen engine first (MariaDB: 10.6/11.8, MySQL: 8.0/8.4;
+        # Try the user's chosen engine first (MariaDB: 10.6/11.8, MySQL: 8.4;
         # on EL10 both attempt_* functions instead install RHEL10's native
         # AppStream package for their engine - see attempt_mariadb/attempt_mysql).
         # If that engine has no supported version available for this OS/release,
@@ -983,18 +1240,18 @@ sql_installation() {
         # back if NONE of the four supported versions are available anywhere.
         if [[ "$Preferred_Sql_option_value" == "mariadb" ]]; then
             if ! attempt_mariadb; then
-                echo -e "$yellow MariaDB (10.6/11.8) is not available on $OS_ID $OS_VER. Checking MySQL (8.0/8.4) instead... $reset"
+                echo -e "$yellow MariaDB (10.6/11.8) is not available on $OS_ID $OS_VER. Checking MySQL (8.4) instead... $reset"
                 if ! attempt_mysql; then
-                    echo -e "$red None of the supported SQL versions (MariaDB 10.6/11.8, MySQL 8.0/8.4) are available for $OS_ID $OS_VER. Rolling back... $reset"
+                    echo -e "$red None of the supported SQL versions (MariaDB 10.6/11.8, MySQL 8.4) are available for $OS_ID $OS_VER. Rolling back... $reset"
                     rollback "$Preferred_Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$certfile" "$keyfile" "$cacertfile"
                     return
                 fi
             fi
         else
             if ! attempt_mysql; then
-                echo -e "$yellow MySQL (8.0/8.4) is not available on $OS_ID $OS_VER. Checking MariaDB (10.6/11.8) instead... $reset"
+                echo -e "$yellow MySQL (8.4) is not available on $OS_ID $OS_VER. Checking MariaDB (10.6/11.8) instead... $reset"
                 if ! attempt_mariadb; then
-                    echo -e "$red None of the supported SQL versions (MySQL 8.0/8.4, MariaDB 10.6/11.8) are available for $OS_ID $OS_VER. Rolling back... $reset"
+                    echo -e "$red None of the supported SQL versions (MySQL 8.4, MariaDB 10.6/11.8) are available for $OS_ID $OS_VER. Rolling back... $reset"
                     rollback "$Preferred_Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value" "$certfile" "$keyfile" "$cacertfile"
                     return
                 fi
@@ -1087,6 +1344,28 @@ MYSQL_SCRIPT
 }
 
 # Certbot Apache:
+# Redirect HTTP (port 80) to HTTPS once self-signed / paid SSL is working.
+# (certbot already adds its own redirect via --redirect.)
+enable_https_redirect() {
+    if [[ "$Webserver_option_value" == "apache" ]]; then
+        cat <<EOF > /etc/httpd/conf.d/faveo.conf
+<VirtualHost *:80>
+    ServerName $DomainName
+    Redirect permanent / https://$DomainName/
+    ErrorLog /var/log/httpd/faveo-error.log
+    CustomLog /var/log/httpd/faveo-access.log combined
+</VirtualHost>
+EOF
+        apachectl configtest && systemctl reload httpd
+    elif [[ "$Webserver_option_value" == "nginx" ]]; then
+        local conf=/etc/nginx/conf.d/faveo-ssl.conf
+        grep -q 'if (\$scheme = http)' "$conf" || \
+            sed -i "/^\s*server_name $DomainName;/a\    if (\$scheme = http) { return 301 https://\$host\$request_uri; }" "$conf"
+        nginx -t && systemctl reload nginx
+    fi
+    echo -e "$green HTTP now redirects to https://$DomainName $reset"
+}
+
 certbot_apache() {
     echo -e "$yellow Obtaining Certificates for $DomainName from Let's Encrypt... $reset"
 
@@ -1196,7 +1475,7 @@ frame-ancestors 'self'"
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "strict-origin"
     Header always set Permissions-Policy "geolocation=(), midi=(), sync-xhr=(), microphone=(), camera=(), magnetometer=(), gyroscope=(), fullscreen=(self), payment=()"
-    Header edit Set-Cookie ^(.*)$ "$1; HttpOnly; Secure"
+    Header edit Set-Cookie ^(.*)$ "\$1; HttpOnly; Secure"
     Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 
     SSLEngine on
@@ -1207,13 +1486,12 @@ frame-ancestors 'self'"
     ProxyPreserveHost On
     SSLProxyEngine On
 
-    ProxyPass /fc/ http://localhost:6001/fc/ retry=0
-    ProxyPassReverse /fc/ http://localhost:6001/fc/
-
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    # Only WebSocket upgrade requests to /app/ go to Reverb; normal HTTP requests stay with Faveo.
     RewriteEngine On
     RewriteCond %{HTTP:Upgrade} websocket [NC]
     RewriteCond %{HTTP:Connection} upgrade [NC]
-    RewriteRule ^/fc/(.*) ws://localhost:6001/fc/\$1 [P,L]
+    RewriteRule ^/app/(.*) ws://127.0.0.1:8080/app/\$1 [P,L]
 
     ProxyPass "/natsws" "ws://127.0.0.1:9235/"
     ProxyPassReverse "/natsws" "ws://127.0.0.1:9235/"
@@ -1250,7 +1528,7 @@ frame-ancestors 'self'"
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "strict-origin"
     Header always set Permissions-Policy "geolocation=(), midi=(), sync-xhr=(), microphone=(), camera=(), magnetometer=(), gyroscope=(), fullscreen=(self), payment=()"
-    Header edit Set-Cookie ^(.*)$ "$1; HttpOnly; Secure"
+    Header edit Set-Cookie ^(.*)$ "\$1; HttpOnly; Secure"
     Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 
     SSLEngine on
@@ -1261,13 +1539,12 @@ frame-ancestors 'self'"
     ProxyPreserveHost On
     SSLProxyEngine On
 
-    ProxyPass /fc/ http://localhost:6001/fc/ retry=0
-    ProxyPassReverse /fc/ http://localhost:6001/fc/
-
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    # Only WebSocket upgrade requests to /app/ go to Reverb; normal HTTP requests stay with Faveo.
     RewriteEngine On
     RewriteCond %{HTTP:Upgrade} websocket [NC]
     RewriteCond %{HTTP:Connection} upgrade [NC]
-    RewriteRule ^/fc/(.*) ws://localhost:6001/fc/\$1 [P,L]
+    RewriteRule ^/app/(.*) ws://127.0.0.1:8080/app/\$1 [P,L]
 </VirtualHost>
 EOF
     fi
@@ -1277,6 +1554,7 @@ EOF
     test=$(curl -ks https://"$DomainName"/test.html)
     if [[ "$test" == "Test" ]]; then
         echo -e "$green Self Signed SSL successfully configured for $DomainName. $reset"
+        enable_https_redirect
         sleep 1
         sql_installation "$DomainName" "$Email" "$LicenseCode" "$OrderNumber" "$ReleaseSelection" "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value"
     else
@@ -1348,6 +1626,18 @@ server {
         include fastcgi_params;
     }
 
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    location /app/ {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60m;
+        proxy_pass http://127.0.0.1:8080;
+    }
+
     listen 443 ssl;
     ssl_certificate $SSL_DIR/faveolocal.crt;
     ssl_certificate_key $SSL_DIR/private.key;
@@ -1389,6 +1679,18 @@ server {
         include fastcgi_params;
     }
 
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    location /app/ {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60m;
+        proxy_pass http://127.0.0.1:8080;
+    }
+
     listen 443 ssl;
     ssl_certificate $SSL_DIR/faveolocal.crt;
     ssl_certificate_key $SSL_DIR/private.key;
@@ -1403,6 +1705,7 @@ EOF
     test=$(curl -ks https://"$DomainName"/test.html)
     if [[ "$test" == "Test" ]]; then
         echo -e "$green Self Signed SSL successfully configured for $DomainName. $reset"
+        enable_https_redirect
         sleep 1
         sql_installation "$DomainName" "$Email" "$LicenseCode" "$OrderNumber" "$ReleaseSelection" "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value"
     else
@@ -1446,7 +1749,7 @@ frame-ancestors 'self'"
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "strict-origin"
     Header always set Permissions-Policy "geolocation=(), midi=(), sync-xhr=(), microphone=(), camera=(), magnetometer=(), gyroscope=(), fullscreen=(self), payment=()"
-    Header edit Set-Cookie ^(.*)$ "$1; HttpOnly; Secure"
+    Header edit Set-Cookie ^(.*)$ "\$1; HttpOnly; Secure"
     Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 
     SSLEngine on
@@ -1457,13 +1760,12 @@ frame-ancestors 'self'"
     ProxyPreserveHost On
     SSLProxyEngine On
 
-    ProxyPass /fc/ http://localhost:6001/fc/ retry=0
-    ProxyPassReverse /fc/ http://localhost:6001/fc/
-
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    # Only WebSocket upgrade requests to /app/ go to Reverb; normal HTTP requests stay with Faveo.
     RewriteEngine On
     RewriteCond %{HTTP:Upgrade} websocket [NC]
     RewriteCond %{HTTP:Connection} upgrade [NC]
-    RewriteRule ^/fc/(.*) ws://localhost:6001/fc/\$1 [P,L]
+    RewriteRule ^/app/(.*) ws://127.0.0.1:8080/app/\$1 [P,L]
 
     ProxyPass "/natsws" "ws://127.0.0.1:9235/"
     ProxyPassReverse "/natsws" "ws://127.0.0.1:9235/"
@@ -1500,7 +1802,7 @@ frame-ancestors 'self'"
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "strict-origin"
     Header always set Permissions-Policy "geolocation=(), midi=(), sync-xhr=(), microphone=(), camera=(), magnetometer=(), gyroscope=(), fullscreen=(self), payment=()"
-    Header edit Set-Cookie ^(.*)$ "$1; HttpOnly; Secure"
+    Header edit Set-Cookie ^(.*)$ "\$1; HttpOnly; Secure"
     Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 
     SSLEngine on
@@ -1511,13 +1813,12 @@ frame-ancestors 'self'"
     ProxyPreserveHost On
     SSLProxyEngine On
 
-    ProxyPass /fc/ http://localhost:6001/fc/ retry=0
-    ProxyPassReverse /fc/ http://localhost:6001/fc/
-
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    # Only WebSocket upgrade requests to /app/ go to Reverb; normal HTTP requests stay with Faveo.
     RewriteEngine On
     RewriteCond %{HTTP:Upgrade} websocket [NC]
     RewriteCond %{HTTP:Connection} upgrade [NC]
-    RewriteRule ^/fc/(.*) ws://localhost:6001/fc/\$1 [P,L]
+    RewriteRule ^/app/(.*) ws://127.0.0.1:8080/app/\$1 [P,L]
 </VirtualHost>
 EOF
     fi
@@ -1531,6 +1832,7 @@ EOF
     test=$(curl -ks https://"$DomainName"/test.html)
     if [[ "$test" == "Test" ]]; then
         echo -e "$green Paid SSL successfully configured for $DomainName. $reset"
+        enable_https_redirect
         sleep 1
         sql_installation "$DomainName" "$Email" "$LicenseCode" "$OrderNumber" "$ReleaseSelection" "$Sql_option_value" "$Php_option_value" "$Meili_option_value" "$Webserver_option_value" "$Node_option_value" "$Nats_option_value" "$Ssl_option_value"
     else
@@ -1579,6 +1881,18 @@ server {
         include fastcgi_params;
     }
 
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    location /app/ {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60m;
+        proxy_pass http://127.0.0.1:8080;
+    }
+
     # NATS Proxy
     location ~ ^/natsws {
         proxy_pass http://127.0.0.1:9235;
@@ -1625,6 +1939,18 @@ server {
         fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
         include fastcgi_params;
     }
+
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    location /app/ {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60m;
+        proxy_pass http://127.0.0.1:8080;
+    }
 }
 EOF
     fi
@@ -1660,6 +1986,8 @@ web_server_configuration() {
         echo -e "$yellow Setting SELinux to permissive mode for Faveo compatibility... $reset"
         setenforce 0 2>/dev/null
         sed -i 's/^SELINUX=enforcing/SELINUX=permissive/g' /etc/selinux/config 2>/dev/null
+        # Let the web server proxy WebSockets to Reverb (127.0.0.1:8080) even if SELinux is set back to enforcing.
+        setsebool -P httpd_can_network_connect 1 2>/dev/null
     fi
 
     # Firewalld: open HTTP/HTTPS
@@ -1703,6 +2031,13 @@ web_server_configuration() {
     ErrorLog /var/log/httpd/faveo-error.log
     CustomLog /var/log/httpd/faveo-access.log combined
 
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    # Only WebSocket upgrade requests to /app/ go to Reverb; normal HTTP requests stay with Faveo.
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} websocket [NC]
+    RewriteCond %{HTTP:Connection} upgrade [NC]
+    RewriteRule ^/app/(.*) ws://127.0.0.1:8080/app/\$1 [P,L]
+
     # NATS Proxy
     ProxyPass "/natsws" "ws://127.0.0.1:9235/"
     ProxyPassReverse "/natsws" "ws://127.0.0.1:9235/"
@@ -1725,6 +2060,13 @@ EOF
     </Directory>
     ErrorLog /var/log/httpd/faveo-error.log
     CustomLog /var/log/httpd/faveo-access.log combined
+
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    # Only WebSocket upgrade requests to /app/ go to Reverb; normal HTTP requests stay with Faveo.
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} websocket [NC]
+    RewriteCond %{HTTP:Connection} upgrade [NC]
+    RewriteRule ^/app/(.*) ws://127.0.0.1:8080/app/\$1 [P,L]
 </VirtualHost>
 EOF
         fi
@@ -1769,6 +2111,18 @@ server {
         include fastcgi_params;
     }
 
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    location /app/ {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60m;
+        proxy_pass http://127.0.0.1:8080;
+    }
+
     # NATS Proxy
     location ~ ^/natsws {
         proxy_pass http://127.0.0.1:9235;
@@ -1801,6 +2155,18 @@ server {
         fastcgi_index index.php;
         fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
         include fastcgi_params;
+    }
+
+    # Reverb WebSocket proxy (Laravel Reverb on 127.0.0.1:8080)
+    location /app/ {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60m;
+        proxy_pass http://127.0.0.1:8080;
     }
 }
 EOF
@@ -2144,14 +2510,14 @@ web_server_selection() {
         sleep 0.05
         echo -e "                                       "
         echo -e "$cyan Select your preferred web server [Apache or Nginx].$reset"
-        echo -e "$green (1) - Apache (Default) $reset"
+        echo -e "$green (1) - Apache $reset"
         sleep 0.05
         echo -e "$green (2) - Nginx $reset"
         echo -e "                                 "
 
         read -p "$(echo -e "$yellow Enter 1 for Apache or 2 for Nginx: $reset")" webserver_choice
         case "$webserver_choice" in
-            1|"")
+            1)
                 Webserver_option_value="apache"
                 ;;
             2)
@@ -2185,7 +2551,7 @@ sql_server_selection() {
             sleep 0.05
             echo -e "                                       "
             echo -e "$cyan Select your preferred SQL server [MySQL or MariaDB].$reset"
-            echo -e "$yellow Supported versions: MySQL 8.0/8.4 and MariaDB 10.6/11.8 only.$reset"
+            echo -e "$yellow Supported versions: MySQL 8.4 and MariaDB 10.6/11.8 only.$reset"
             echo -e "$yellow If your chosen engine has no supported version for this OS/release,$reset"
             echo -e "$yellow the script will automatically try the other engine instead.$reset"
 
@@ -2452,14 +2818,14 @@ node_option() {
         echo -e ""
         echo -e "$cyan Faveo supports Graphical Reports for Assets. This feature uses higher server resources.$reset"
         echo -e "$yellow Currently, Faveo supports Node.js 22.x.$reset"
-        echo -e "$yellow If the server specs are >= 4 vCPU and 8 GB RAM, you may install it. Default is (Yes).$reset"
-        read -p "$(echo -e "$yellow Enter (y/yes) to install or (n/no) to skip [default : y]: $reset")" Node_option_choice
+        echo -e "$yellow If the server specs are >= 4 vCPU and 8 GB RAM, you may install it. Default is (No).$reset"
+        read -p "$(echo -e "$yellow Enter (y/yes) to install or (n/no) to skip [default : n]: $reset")" Node_option_choice
 
         case "${Node_option_choice,,}" in
-            y|yes|"")
+            y|yes)
                 Node_option_value="yes"
                 ;;
-            n|no)
+            n|no|"")
                 Node_option_value="no"
                 ;;
             *)
@@ -2545,6 +2911,42 @@ nats_installation() {
         esac
 
         echo -e "$green You selected: $Nats_option_value $reset"
+        break
+    done
+}
+
+# MongoDB Option (Elea AI Assistant):
+mongodb_option() {
+    local retries=0
+    local max_retries=2
+    local Mongo_option_choice=""
+
+    Mongo_option_value=""
+
+    while true; do
+        echo -e ""
+        echo -e "$cyan MongoDB is needed only for the Elea AI Assistant (AI search over your knowledge base). Default is (No).$reset"
+        read -p "$(echo -e "$yellow Enter (y/yes) to install MongoDB or (n/no) to skip [default : n]: $reset")" Mongo_option_choice
+
+        case "${Mongo_option_choice,,}" in
+            y|yes)
+                Mongo_option_value="yes"
+                ;;
+            n|no|"")
+                Mongo_option_value="no"
+                ;;
+            *)
+                retries=$((retries + 1))
+                echo -e "$red Invalid input. Please enter y/yes or n/no. ($retries/$max_retries)$reset"
+                if [ $retries -ge $max_retries ]; then
+                    echo -e "$red Too many invalid attempts. Please re-run the script.$reset"
+                    exit 1
+                fi
+                continue
+                ;;
+        esac
+
+        echo -e "$green You selected: $Mongo_option_value $reset"
         break
     done
 }
@@ -2671,6 +3073,20 @@ faveo_env_selection() {
     done
 }
 
+# If the installation fails: roll back (default) or keep everything to investigate.
+on_failure_selection() {
+    local choice
+    echo -e "$cyan If the installation fails: $reset"
+    echo -e "$cyan 1) Roll back everything this run created (default)$reset"
+    echo -e "$cyan 2) Keep the files to investigate$reset"
+    read -p "$(echo -e "$yellow Enter your choice [1-2, default: 1]: $reset")" choice
+    case "$choice" in
+        2) OnFailure="keep" ;;
+        *) OnFailure="rollback" ;;
+    esac
+    echo -e "$green You selected: $OnFailure $reset"
+}
+
 # Getting product details for Faveo Installation:
 # shows a full summary and launches the installation directly.
 attributes () {
@@ -2717,7 +3133,7 @@ attributes () {
     if [[ -z "$LicenseCode" ]]; then
         retries=0
         while true; do
-            read -p "$(echo -e "$yellow License Code (16 chars) This can be obtained from [https://store.faveohelpdesk.com]: $reset")" LicenseCode
+            read -p "$(echo -e "$yellow License Code (16 chars) This can be obtained from [https://billing.faveohelpdesk.com]: $reset")" LicenseCode
             [[ ${#LicenseCode} -eq 16 ]] && break
             retries=$((retries+1))
             echo -e "$red Must be exactly 16 characters. ($retries/$max_retries)$reset"
@@ -2729,7 +3145,7 @@ attributes () {
     if [[ -z "$OrderNumber" ]]; then
         retries=0
         while true; do
-            read -p "$(echo -e "$yellow Order Number (8 chars) This can be obtained from [https://store.faveohelpdesk.com]: $reset")" OrderNumber
+            read -p "$(echo -e "$yellow Order Number (8 chars) This can be obtained from [https://billing.faveohelpdesk.com]: $reset")" OrderNumber
             [[ ${#OrderNumber} -eq 8 ]] && break
             retries=$((retries+1))
             echo -e "$red Must be exactly 8 characters. ($retries/$max_retries)$reset"
@@ -2762,9 +3178,14 @@ attributes () {
         php_selection
     fi
 
-    # Node.js  (default: yes)
+    # Node.js  (default: no)
     if [[ -z "$Node_option_value" ]]; then
         node_option
+    fi
+
+    # MongoDB for the Elea AI Assistant  (default: no)
+    if [[ -z "$Mongo_option_value" ]]; then
+        mongodb_option
     fi
 
     # SQL server (default: mysql) - always run this so remote/local location
@@ -2782,6 +3203,11 @@ attributes () {
         ssl_selection
     fi
 
+    # If the installation fails  (default: rollback; asked only on a terminal)
+    if [[ -z "$OnFailure" ]]; then
+        if [[ -t 0 ]]; then on_failure_selection; else OnFailure="rollback"; fi
+    fi
+
     echo ""
     echo -e "${cyan}${bold}╔══════════════════════════════════════════════════════╗${reset}"
     echo -e "${cyan}${bold}       Faveo Installation Summary (RHEL-family)        ${reset}"
@@ -2797,6 +3223,7 @@ attributes () {
     printf "${yellow}  %-22s${green}%s${reset}\n" "NATS:"            "$Nats_option_value"
     printf "${yellow}  %-22s${green}%s${reset}\n" "PHP Version:"     "$Php_option_value"
     printf "${yellow}  %-22s${green}%s${reset}\n" "Node.js:"         "$Node_option_value"
+    printf "${yellow}  %-22s${green}%s${reset}\n" "MongoDB:"         "$Mongo_option_value"
     printf "${yellow}  %-22s${green}%s${reset}\n" "SQL Server:"      "$Sql_option_value"
     if [[ "$Remote_Sql_option_value" == "yes" ]]; then
         printf "${yellow}  %-22s${green}%s${reset}\n" "SQL Location:"    "Remote ($MySQL_HOST:${MySQL_PORT:-3306})"
@@ -2811,10 +3238,16 @@ attributes () {
         printf "${yellow}  %-22s${green}%s${reset}\n" "Key File:"       "$keyfile"
         printf "${yellow}  %-22s${green}%s${reset}\n" "CA Bundle:"      "$cacertfile"
     fi
+    printf "${yellow}  %-22s${green}%s${reset}\n" "If it fails:"     "$([[ "$OnFailure" == "keep" ]] && echo "keep the files to investigate" || echo "roll back everything this run created")"
     echo -e "${cyan}${bold}╚══════════════════════════════════════════════════════╝${reset}"
 
     # Base packages required throughout the install
     dnf update -y && dnf install -y unzip wget nano yum-utils curl openssl zip git tar
+
+    # MongoDB 9.0 is only published for some OS versions - stop before anything is installed.
+    if [[ "$Mongo_option_value" == "yes" ]] && ! mongodb_supported; then
+        exit 1
+    fi
 
     node_installation "$DomainName" "$Email" "$LicenseCode" "$OrderNumber" "$ReleaseSelection" "$Meili_option_value" "$Nats_option_value" "$Php_option_value" "$Node_option_value" "$Sql_option_value" "$Webserver_option_value" "$Ssl_option_value" "$certfile" "$keyfile" "$cacertfile"
 }
